@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.deps import get_mcp_pat_auth
-from app.models import McpToken, User
+from app.models import McpToken, OAuthToken, User
+from app.routers.oauth_mcp import public_base_url
 from app.security import GooglyError
 from app.services.app_mcp import (
     MCP_PROTOCOL_VERSION,
@@ -68,7 +69,7 @@ async def _handle_single_rpc(
     msg: dict[str, Any],
     *,
     db: AsyncSession,
-    pat: McpToken,
+    pat: McpToken | OAuthToken,
     user: User,
     session_id: str | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -196,9 +197,9 @@ async def _handle_single_rpc(
 
 
 @router.get("/mcp/info")
-async def mcp_info() -> dict[str, Any]:
-    """Unauthenticated MCP server discovery metadata & 13-tool catalog."""
-    return get_mcp_info_payload()
+async def mcp_info(request: Request) -> dict[str, Any]:
+    """Unauthenticated MCP server discovery metadata & tool catalog."""
+    return get_mcp_info_payload(base_url=public_base_url(request))
 
 
 @router.post("/mcp")
@@ -206,7 +207,7 @@ async def mcp_streamable_http(
     request: Request,
     accept: str | None = Header(default=None),
     mcp_session_id: str | None = Header(default=None, alias="Mcp-Session-Id"),
-    pat_auth: tuple[McpToken, User] = Depends(get_mcp_pat_auth),
+    pat_auth: tuple[McpToken | OAuthToken, User] = Depends(get_mcp_pat_auth),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     """Standards-compliant Streamable HTTP JSON-RPC 2.0 Googly MCP Server."""
@@ -260,6 +261,6 @@ async def mcp_get_not_allowed() -> Response:
 
 @router.delete("/mcp")
 async def mcp_delete_session(
-    _pat_auth: tuple[McpToken, User] = Depends(get_mcp_pat_auth),
+    _pat_auth: tuple[McpToken | OAuthToken, User] = Depends(get_mcp_pat_auth),
 ) -> Response:
     return Response(status_code=204)

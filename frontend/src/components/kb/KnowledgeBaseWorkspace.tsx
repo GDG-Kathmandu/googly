@@ -53,6 +53,7 @@ import {
   useToast,
 } from "@/components/ui";
 import { useWorkspaceShell } from "@/components/layout";
+import { FileDropzone } from "./FileDropzone";
 
 const KB_CATEGORIES = [
   "Governance & Routing",
@@ -213,9 +214,10 @@ export function KnowledgeBaseWorkspace({
   );
   const [googleDocs, setGoogleDocs] = useState<GoogleDocItemOut[]>([]);
   const [googleSearch, setGoogleSearch] = useState("");
-  const isGoogleLink = /docs\.google\.com\/(document|spreadsheets|presentation)\/d\//.test(
-    googleSearch
-  );
+  const isGoogleLink =
+    /(?:docs\.google\.com\/(?:document|spreadsheets|presentation)\/d\/|drive\.google\.com\/file\/d\/|drive\.google\.com\/(?:open|uc)\?[^#]*id=)[A-Za-z0-9_-]{10,}/.test(
+      googleSearch
+    );
   const [loadingGoogle, setLoadingGoogle] = useState(false);
   const [importingFileId, setImportingFileId] = useState<string | null>(null);
   const [importCategory, setImportCategory] = useState("Event Operations");
@@ -226,6 +228,14 @@ export function KnowledgeBaseWorkspace({
     name: string;
     url: string;
   } | null>(null);
+
+  // File upload (Import modal tab + New document modal mode)
+  const [importTab, setImportTab] = useState<"link" | "upload">("link");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTags, setUploadTags] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [newMode, setNewMode] = useState<"write" | "upload">("write");
+  const [newFile, setNewFile] = useState<File | null>(null);
 
   // New Doc Modal fields
   const [newTitle, setNewTitle] = useState("");
@@ -577,8 +587,71 @@ export function KnowledgeBaseWorkspace({
     setTagDraft("");
   };
 
+  const uploadKnowledgeFile = async (
+    file: File,
+    tagsCsv: string,
+    opts: { title?: string; chapterWide?: boolean } = {}
+  ): Promise<boolean> => {
+    setUploading(true);
+    try {
+      const parsedTags = tagsCsv
+        .split(",")
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
+      const created = await api.kb.upload(file, {
+        title: opts.title,
+        tags: parsedTags,
+        event_space_id: opts.chapterWide ? null : (activeSpace?.id ?? null),
+      });
+      await loadDocuments();
+      await refreshWorkspaceMeta();
+      hydrateEditor(created);
+      toast.success(
+        isAdmin ? "Document added" : "Submitted for review",
+        created.title
+      );
+      return true;
+    } catch (err) {
+      toast.error(
+        "Upload failed",
+        err instanceof ApiError ? err.detail : "Could not upload that file."
+      );
+      return false;
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleUploadFromImport = async () => {
+    if (!uploadFile) return;
+    const ok = await uploadKnowledgeFile(uploadFile, uploadTags);
+    if (ok) {
+      setUploadFile(null);
+      setUploadTags("");
+      setGoogleImportOpen(false);
+    }
+  };
+
   const handleCreateDoc = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newMode === "upload") {
+      if (!newFile) return;
+      setCreating(true);
+      const ok = await uploadKnowledgeFile(newFile, newTags, {
+        title: newTitle,
+        chapterWide: newScope === "chapter",
+      });
+      setCreating(false);
+      if (ok) {
+        setNewModalOpen(false);
+        setNewFile(null);
+        setNewTitle("");
+        setNewSlug("");
+        setNewTags("");
+        setNewMode("write");
+      }
+      return;
+    }
     if (!newTitle.trim()) return;
     setCreating(true);
     try {
@@ -1320,29 +1393,47 @@ export function KnowledgeBaseWorkspace({
               variant="primary"
               size="sm"
               loading={creating}
+              disabled={newMode === "upload" && !newFile}
               onClick={handleCreateDoc}
             >
-              {isAdmin ? "Create" : "Submit"}
+              {newMode === "upload"
+                ? "Upload"
+                : isAdmin
+                  ? "Create"
+                  : "Submit"}
             </Button>
           </>
         }
       >
         <form onSubmit={handleCreateDoc} className="space-y-4">
+          <Tabs
+            variant="segmented"
+            items={[
+              { id: "write", label: "Write" },
+              { id: "upload", label: "Upload file" },
+            ]}
+            value={newMode}
+            onChange={(v) => setNewMode(v as "write" | "upload")}
+          />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
-              label="Title"
+              label={newMode === "upload" ? "Title (optional)" : "Title"}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="Document title"
-              required
+              placeholder={
+                newMode === "upload" ? "Defaults to the file name" : "Document title"
+              }
+              required={newMode === "write"}
             />
-            <Input
-              label="Slug (optional)"
-              value={newSlug}
-              onChange={(e) => setNewSlug(e.target.value)}
-              placeholder={slugify(newTitle) || "document-slug"}
-              className="font-mono"
-            />
+            {newMode === "write" ? (
+              <Input
+                label="Slug (optional)"
+                value={newSlug}
+                onChange={(e) => setNewSlug(e.target.value)}
+                placeholder={slugify(newTitle) || "document-slug"}
+                className="font-mono"
+              />
+            ) : null}
           </div>
 
           
@@ -1372,13 +1463,21 @@ export function KnowledgeBaseWorkspace({
             />
           </div>
 
-          <Textarea
-            label="Content"
-            value={newContent}
-            onChange={(e) => setNewContent(e.target.value)}
-            rows={8}
-            className="font-mono text-[12.5px]"
-          />
+          {newMode === "upload" ? (
+            <FileDropzone
+              file={newFile}
+              onChange={setNewFile}
+              disabled={creating}
+            />
+          ) : (
+            <Textarea
+              label="Content"
+              value={newContent}
+              onChange={(e) => setNewContent(e.target.value)}
+              rows={8}
+              className="font-mono text-[12.5px]"
+            />
+          )}
         </form>
       </Modal>
 
@@ -1614,10 +1713,49 @@ export function KnowledgeBaseWorkspace({
       <Modal
         open={googleImportOpen}
         onClose={() => setGoogleImportOpen(false)}
-        title="Import from Google"
+        title="Import knowledge"
         size="lg"
       >
-        {loadingGoogle ? (
+        <Tabs
+          variant="segmented"
+          className="mb-4"
+          items={[
+            { id: "link", label: "Google link or Drive" },
+            { id: "upload", label: "Upload file" },
+          ]}
+          value={importTab}
+          onChange={(v) => setImportTab(v as "link" | "upload")}
+        />
+        {importTab === "upload" ? (
+          <div className="space-y-4">
+            <FileDropzone
+              file={uploadFile}
+              onChange={setUploadFile}
+              disabled={uploading}
+            />
+            <Input
+              label="Tags (optional)"
+              value={uploadTags}
+              onChange={(e) => setUploadTags(e.target.value)}
+              placeholder="comma-separated"
+            />
+            <p className="text-[11.5px] text-[var(--ink-muted)]">
+              The text is extracted, split into sections and indexed so Googly can
+              find the exact passage when answering.
+            </p>
+            <div className="flex justify-end">
+              <Button
+                variant="primary"
+                size="sm"
+                loading={uploading}
+                disabled={!uploadFile}
+                onClick={() => void handleUploadFromImport()}
+              >
+                {uploading ? "Indexing…" : "Upload & import"}
+              </Button>
+            </div>
+          </div>
+        ) : loadingGoogle ? (
           <div className="flex items-center justify-center py-12 gap-2 text-[13px] text-[var(--ink-secondary)]">
             <Loader2 className="h-4 w-4 animate-spin text-[var(--ink-muted)]" />
             <span>Loading Google Docs...</span>

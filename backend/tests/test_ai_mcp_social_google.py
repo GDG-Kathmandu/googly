@@ -165,7 +165,6 @@ async def test_mcp_server_all_12_tools_rbac_and_isolation(client: AsyncClient) -
     assert info_resp.status_code == 200
     info = info_resp.json()
     assert info["name"] == "googly-workspace"
-    assert len(info["tools"]) == 24
     expected_tools = {
         "list_spaces",
         "search_knowledge_base",
@@ -191,7 +190,18 @@ async def test_mcp_server_all_12_tools_rbac_and_isolation(client: AsyncClient) -
         "list_google_slides",
         "read_google_presentation",
         "add_google_slide",
+        "create_google_sheet",
+        "manage_google_sheet_tabs",
+        "batch_update_google_sheet_values",
+        "clear_google_sheet_range",
+        "format_google_sheet",
+        "sort_google_sheet_range",
+        "find_replace_google_sheet",
+        "modify_google_sheet_dimension",
+        "add_google_sheet_chart",
+        "add_google_sheet_dropdown",
     }
+    assert len(info["tools"]) == len(expected_tools)
     assert {t["name"] for t in info["tools"]} == expected_tools
 
     # 2. Unauthenticated /mcp returns 401

@@ -43,6 +43,7 @@ from app.services.ai_provider import (
 )
 from app.services.assets_service import generate_image_asset, serialize_chat_asset
 from app.services.external_mcp import call_external_mcp_tool, test_external_mcp_server
+from app.services.sheets_tools import SHEET_TOOLS, SHEET_TOOLS_BY_NAME, run_sheet_tool
 from app.services.google_docs import (
     add_slide_to_presentation,
     append_google_sheet_rows,
@@ -98,6 +99,7 @@ def serialize_message(msg: Message, sender_name: str | None = None) -> dict[str,
         sender_name=sender_name,
         role=msg.role,
         content=msg.content,
+        thought_md=msg.thought_md,
         tool_calls=msg.tool_calls,
         citations=msg.citations,
         attachments=msg.attachments,
@@ -105,6 +107,67 @@ def serialize_message(msg: Message, sender_name: str | None = None) -> dict[str,
         created_at=ensure_utc(msg.created_at),
     )
     return out.model_dump(mode="json")
+
+
+_FRIENDLY_TOOL_STATUS: dict[str, str] = {
+    "search_knowledge_base": "Searching Knowledge Base",
+    "get_kb_document": "Reading Knowledge Base document",
+    "search_memories": "Checking workspace memory",
+    "save_user_memory": "Saving personal memory",
+    "save_global_memory": "Saving workspace memory",
+    "update_memory": "Updating memory",
+    "delete_memory": "Deleting memory",
+    "add_reference": "Saving reference",
+    "list_references": "Listing references",
+    "list_skills": "Checking skills",
+    "get_skill": "Reading skill playbook",
+    "generate_image": "Generating image",
+    "render_html_artifact": "Rendering visual artifact",
+    "list_google_docs": "Searching Google Docs",
+    "read_google_doc": "Reading Google Doc",
+    "export_to_google_doc": "Exporting to Google Doc",
+    "append_google_doc": "Appending to Google Doc",
+    "update_google_doc": "Updating Google Doc",
+    "sync_linked_google_docs": "Syncing linked Google Docs",
+    "list_google_sheets": "Searching Google Sheets",
+    "read_google_sheet": "Reading Google Sheet",
+    "create_google_sheet": "Creating Google Sheet",
+    "append_google_sheet_rows": "Appending rows to Google Sheet",
+    "update_google_sheet_values": "Updating Google Sheet cells",
+    "manage_google_sheet_tabs": "Updating Google Sheet tabs",
+    "batch_update_google_sheet_values": "Writing batch values to Google Sheet",
+    "clear_google_sheet_range": "Clearing Google Sheet range",
+    "format_google_sheet": "Formatting Google Sheet",
+    "sort_google_sheet_range": "Sorting Google Sheet range",
+    "find_replace_google_sheet": "Finding and replacing in Google Sheet",
+    "modify_google_sheet_dimension": "Updating Google Sheet rows/columns",
+    "add_google_sheet_chart": "Adding Google Sheet chart",
+    "add_google_sheet_dropdown": "Adding Google Sheet dropdowns",
+    "list_google_slides": "Searching Google Slides",
+    "read_google_presentation": "Reading Google Slides",
+    "create_google_presentation": "Creating Google Slides deck",
+    "add_google_slide": "Adding slide to presentation",
+}
+
+
+def _friendly_tool_status(tool_name: str, args: dict[str, Any] | None = None) -> str:
+    base = _FRIENDLY_TOOL_STATUS.get(tool_name)
+    if not base:
+        return f"Running {tool_name}..."
+    arg_hint = ""
+    if isinstance(args, dict):
+        hint_val = args.get("title") or args.get("query") or args.get("range_a1")
+        if isinstance(hint_val, str) and hint_val.strip():
+            trimmed = hint_val.strip()[:42]
+            arg_hint = f': "{trimmed}"'
+    return f"{base}{arg_hint}..."
+
+
+def _build_thinking_config() -> types.ThinkingConfig | None:
+    try:
+        return types.ThinkingConfig(include_thoughts=True)
+    except Exception:
+        return None
 
 
 def _clean_json_schema(schema: Any) -> dict[str, Any]:
@@ -695,6 +758,32 @@ def _builtin_function_declarations(
     return decls
 
 
+def _doc_source_url(doc: KbDocument) -> str | None:
+    src = (doc.source_path or "").strip()
+    if src.startswith("http://") or src.startswith("https://"):
+        return src
+    return None
+
+
+def _build_citation_dict(
+    doc: KbDocument,
+    *,
+    score: float,
+    excerpt: str,
+) -> dict[str, Any]:
+    return {
+        "doc_id": doc.id,
+        "slug": doc.slug,
+        "title": doc.title,
+        "evidence_tag": doc.evidence_tag,
+        "excerpt": excerpt,
+        "score": round(float(score), 4),
+        "kb_url": f"/kb/{doc.id}",
+        "source_url": _doc_source_url(doc),
+        "google_doc_id": doc.google_doc_id,
+    }
+
+
 def _record_kb_citation(
     turn_side_effects: dict[str, list[Any]] | None,
     doc: KbDocument,
@@ -702,7 +791,7 @@ def _record_kb_citation(
     score: float = 1.0,
     excerpt: str | None = None,
 ) -> int:
-    """Append a retrieved KB document to turn_side_effects['citations'] if unseen and return 1-based index."""
+    """Append a retrieved document to turn_side_effects['citations'] if unseen and return 1-based index."""
     if turn_side_effects is None:
         return 1
     cits = turn_side_effects.setdefault("citations", [])
@@ -710,14 +799,11 @@ def _record_kb_citation(
         if existing.get("doc_id") == doc.id:
             return idx
     cits.append(
-        {
-            "doc_id": doc.id,
-            "slug": doc.slug,
-            "title": doc.title,
-            "evidence_tag": doc.evidence_tag,
-            "excerpt": (excerpt if excerpt is not None else doc.content_md[:320]).strip(),
-            "score": round(float(score), 4),
-        }
+        _build_citation_dict(
+            doc,
+            score=score,
+            excerpt=(excerpt if excerpt is not None else doc.content_md[:320]).strip(),
+        )
     )
     return len(cits)
 
@@ -757,15 +843,16 @@ async def _execute_builtin_tool(
         )
         formatted_hits: list[dict[str, Any]] = []
         for h in hits:
-            cit_idx = _record_kb_citation(
+            _record_kb_citation(
                 turn_side_effects, h.document, score=h.score, excerpt=h.excerpt
             )
             formatted_hits.append(
                 {
-                    "citation_key": f"[KB-{cit_idx}]",
                     "id": h.document.id,
                     "slug": h.document.slug,
                     "title": h.document.title,
+                    "url": f"/kb/{h.document.id}",
+                    "source_url": _doc_source_url(h.document),
                     "status": h.document.status,
                     "event_space_id": h.document.event_space_id,
                     "excerpt": h.excerpt,
@@ -785,13 +872,14 @@ async def _execute_builtin_tool(
         doc = await get_kb_doc_by_id_or_slug(db, str(args.get("id_or_slug") or ""))
         if doc is None:
             return {"error": f"KB document '{args.get('id_or_slug')}' not found"}
-        cit_idx = _record_kb_citation(turn_side_effects, doc, score=10.0)
+        _record_kb_citation(turn_side_effects, doc, score=10.0)
         _emit_citations_sse(turn_side_effects)
         return {
-            "citation_key": f"[KB-{cit_idx}]",
             "id": doc.id,
             "slug": doc.slug,
             "title": doc.title,
+            "url": f"/kb/{doc.id}",
+            "source_url": _doc_source_url(doc),
             "status": doc.status,
             "content_md": doc.content_md,
             "tags": doc.tags,
@@ -1389,6 +1477,9 @@ async def _execute_builtin_tool(
             speaker_notes=str(args.get("speaker_notes") or ""),
         )
 
+    if tool_name in SHEET_TOOLS_BY_NAME:
+        return await run_sheet_tool(db, user, tool_name, args)
+
     return {"error": f"Unknown built-in tool '{tool_name}'"}
 
 
@@ -1434,7 +1525,7 @@ async def assemble_context(
         f"{identity_intro}\n"
         "STRICT OPERATING RULES:\n"
         "- Knowledge retrieved from the Knowledge Base comes from published documents. Only search the Knowledge Base (`search_knowledge_base` / `get_kb_document`) when the conversation actually needs workspace, event, or chapter knowledge — NEVER for simple greetings (`hi`, `hello`, `thanks`) or general questions.\n"
-        "- Cite retrieved Knowledge Base sources inline using `[KB-1]`, `[KB-2]`, etc., only when you actually retrieved or referenced them.\n"
+        "- Never write placeholder citation codes like [KB-1], [KB-2], or raw KB labels in your reply. When referencing a retrieved document inline, write a plain Markdown link without backticks using its title and /kb/<id> path — for example: [Speaker Check-in SOP](/kb/abc-123). Never wrap links in code backticks. Cite each relevant source concisely (once per section/point rather than repeating the same link on every bullet), and share its source_url if the user asks for the original Google Doc or Sheet link.\n"
         "- Never recommend `gemini-2.5-*` models under Dec 1, 2026 policy; always use `gemini-4-*` or `gemini-3.8-flash`.\n"
         "- Format all event times in NPT (UTC+05:45) unless explicitly requested otherwise.\n"
         "- Be concise, accurate, action-oriented, and helpful to community organizers."
@@ -1650,22 +1741,15 @@ async def assemble_context(
 
         if selected_docs:
             kb_blocks = [
-                "## Retrieved Global Knowledge Base Context (Cite inline as [KB-N])"
+                "## Retrieved Document Context (Reference inline as plain Markdown links [Document Title](/kb/<id>) with NO backticks; never write [KB-N])"
             ]
-            for idx, (doc, score, excerpt) in enumerate(selected_docs, start=1):
-                citations.append(
-                    {
-                        "doc_id": doc.id,
-                        "slug": doc.slug,
-                        "title": doc.title,
-                        "evidence_tag": doc.evidence_tag,
-                        "excerpt": excerpt,
-                        "score": round(float(score), 4),
-                    }
-                )
+            for doc, score, excerpt in selected_docs:
+                cit = _build_citation_dict(doc, score=score, excerpt=excerpt)
+                citations.append(cit)
                 body_snippet = doc.content_md[:3600].strip()
+                src_note = f" | source_url: {cit['source_url']}" if cit.get("source_url") else ""
                 kb_blocks.append(
-                    f"### [KB-{idx}] {doc.title} (`{doc.slug}` | category: {doc.category} | evidence: {doc.evidence_tag})\n"
+                    f"### {doc.title} (url: /kb/{doc.id}{src_note})\n"
                     f"{body_snippet}"
                 )
             sections.append("\n\n".join(kb_blocks))
@@ -1927,6 +2011,17 @@ async def stream_chat_turn(
         google_connected=google_connected,
         use_kb_grounding=use_kb_grounding,
     )
+    if google_connected:
+        _have = {d.name for d in declarations if d.name}
+        for _t in SHEET_TOOLS:
+            if _t["name"] not in _have:
+                declarations.append(
+                    types.FunctionDeclaration(
+                        name=_t["name"],
+                        description=_t["description"],
+                        parameters_json_schema=_t["schema"],
+                    )
+                )
     used_tool_names = {d.name for d in declarations if d.name}
 
     mcp_dispatch_map: dict[str, tuple[McpServer, str]] = {}
@@ -2012,6 +2107,7 @@ async def stream_chat_turn(
     # 6. Execute Manual Agentic Tool-Calling Loop
     client = create_genai_client(resolved_creds)
     collected_text_parts: list[str] = []
+    collected_thought_parts: list[str] = []
     recorded_tool_calls: list[dict[str, Any]] = []
     turn_side_effects: dict[str, list[Any]] = {
         "sse_events": [],
@@ -2021,13 +2117,21 @@ async def stream_chat_turn(
     }
     first_token_ms: int | None = None
     rounds_run = 0
+    thinking_cfg = _build_thinking_config()
 
     try:
         for _round in range(MAX_TOOL_ROUNDS):
             rounds_run = _round + 1
             yield format_sse_event(
                 "status",
-                {"stage": "thinking", "label": f"Generating with {effective_model}..."},
+                {
+                    "stage": "thinking",
+                    "label": (
+                        "Synthesizing results..."
+                        if _round > 0
+                        else f"Thinking with {effective_model}..."
+                    ),
+                },
             )
 
             gen_config = types.GenerateContentConfig(
@@ -2035,14 +2139,36 @@ async def stream_chat_turn(
                 tools=gemini_tools,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                 temperature=0.4,
+                thinking_config=thinking_cfg,
             )
 
             # SDK quirk: ALWAYS await generate_content_stream BEFORE async for
-            stream = await client.aio.models.generate_content_stream(
-                model=effective_model,
-                contents=contents,
-                config=gen_config,
-            )
+            try:
+                stream = await client.aio.models.generate_content_stream(
+                    model=effective_model,
+                    contents=contents,
+                    config=gen_config,
+                )
+            except genai_errors.APIError as exc:
+                if (
+                    thinking_cfg is not None
+                    and getattr(exc, "code", None) == 400
+                    and "thinking" in str(exc).lower()
+                ):
+                    thinking_cfg = None
+                    gen_config = types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        tools=gemini_tools,
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                        temperature=0.4,
+                    )
+                    stream = await client.aio.models.generate_content_stream(
+                        model=effective_model,
+                        contents=contents,
+                        config=gen_config,
+                    )
+                else:
+                    raise
 
             round_model_parts: list[types.Part] = []
             round_function_calls: list[types.FunctionCall] = []
@@ -2063,6 +2189,7 @@ async def stream_chat_turn(
                             round_function_calls.append(part_fc)
                         elif part_text:
                             if is_thought:
+                                collected_thought_parts.append(part_text)
                                 yield format_sse_event("thought", {"delta": part_text})
                             else:
                                 if not streamed_any_token:
@@ -2094,7 +2221,10 @@ async def stream_chat_turn(
 
                 yield format_sse_event(
                     "status",
-                    {"stage": "calling_tool", "label": f"Running tool: {display_name}..."},
+                    {
+                        "stage": "calling_tool",
+                        "label": _friendly_tool_status(display_name, fc_args),
+                    },
                 )
                 yield format_sse_event(
                     "tool_call",
@@ -2235,6 +2365,7 @@ async def stream_chat_turn(
 
     # 7. Persist final assistant message and link any created artifacts
     final_content = "".join(collected_text_parts).strip()
+    final_thought = "".join(collected_thought_parts).strip() or None
     done_ts = utcnow()
     created_artifacts = turn_side_effects.get("artifacts") or []
     created_artifact_ids = turn_side_effects.get("artifact_ids") or []
@@ -2244,6 +2375,7 @@ async def stream_chat_turn(
         sender_id=None,
         role="assistant",
         content=final_content,
+        thought_md=final_thought,
         created_at=done_ts,
     )
     assistant_msg.tool_calls = recorded_tool_calls

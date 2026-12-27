@@ -22,9 +22,12 @@ from app.models.integrations import (
     DEFAULT_MCP_SCOPES_JSON,
     McpServer,
     McpToken,
+    OAuthAuthCode,
+    OAuthClient,
+    OAuthToken,
     SocialDesign,
 )
-from app.models.knowledge import KbDocument, KbRevision, Memory, Reference, Skill
+from app.models.knowledge import KbChunk, KbDocument, KbRevision, Memory, Reference, Skill
 from app.models.spaces import EventSpace
 
 __all__ = [
@@ -39,13 +42,14 @@ __all__ = [
     "COMMUNITY_ROLES",
     "ROLE_AVATAR_COLORS",
     "DEFAULT_MCP_SCOPES_JSON",
-    # All 17 Tables:
+    # All 21 Tables:
     "User",
     "Invite",
     "WorkspaceSettings",
     "EventSpace",
     "KbDocument",
     "KbRevision",
+    "KbChunk",
     "Skill",
     "Reference",
     "Memory",
@@ -57,4 +61,7 @@ __all__ = [
     "McpServer",
     "McpToken",
     "SocialDesign",
+    "OAuthClient",
+    "OAuthAuthCode",
+    "OAuthToken",
 ]

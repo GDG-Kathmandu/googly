@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, Query, Response, status
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,7 @@ from app.schemas import (
     serialize_kb_revision,
 )
 from app.security import GooglyError
+from app.services.document_extract import MAX_UPLOAD_BYTES, extract_document
 from app.services.embeddings import reindex_missing_embeddings
 from app.services.kb_service import (
     approve_kb_document,
@@ -132,6 +133,37 @@ async def create_kb_doc_endpoint(
         google_doc_id=payload.google_doc_id,
         event_space_id=payload.event_space_id,
         change_note=payload.change_note,
+    )
+    return serialize_kb_doc(doc)
+
+
+@router.post("/upload", response_model=KbDocOut, status_code=status.HTTP_201_CREATED)
+async def upload_kb_document(
+    file: UploadFile = File(...),
+    title: str | None = Form(default=None),
+    tags: str | None = Form(default=None),
+    event_space_id: str | None = Form(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> KbDocOut:
+    """Create a knowledge document from an uploaded file (PDF, Word, slides, sheet, text...).
+
+    The text is extracted to Markdown, then chunked and embedded for passage-level retrieval.
+    """
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    extracted = extract_document(file.filename or "upload", file.content_type, data)
+    clean_tags = [t.strip().lower() for t in (tags or "").split(",") if t.strip()]
+    doc = await create_kb_document(
+        db,
+        user=current_user,
+        title=(title or "").strip() or extracted.title,
+        content_md=extracted.content_md,
+        category="Event Operations",
+        evidence_tag="organizer_provided" if current_user.is_admin else "draft",
+        status="published",
+        tags=list(dict.fromkeys([*clean_tags, "uploaded", extracted.kind])),
+        event_space_id=event_space_id or None,
+        change_note=f"Uploaded {file.filename or 'file'}",
     )
     return serialize_kb_doc(doc)
 

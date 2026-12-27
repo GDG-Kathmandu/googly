@@ -8,6 +8,7 @@ import {
   Copy,
   KeyRound,
   Plus,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { API_BASE_URL, api, ApiError } from "@/lib/api";
@@ -15,6 +16,8 @@ import type {
   GooglyMcpInfoOut,
   McpTokenOut,
   McpToolDescriptor,
+  OAuthClientEndpoints,
+  OAuthClientOut,
 } from "@/lib/types";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import {
@@ -24,6 +27,7 @@ import {
   Skeleton,
   StatusDot,
   Tabs,
+  Textarea,
   useToast,
 } from "@/components/ui";
 
@@ -119,14 +123,22 @@ export function GooglyMcpTab() {
 
   const [serverInfo, setServerInfo] = useState<GooglyMcpInfoOut | null>(null);
   const [tokens, setTokens] = useState<McpTokenOut[]>([]);
+  const [oauthClients, setOauthClients] = useState<OAuthClientOut[]>([]);
+  const [oauthEndpoints, setOauthEndpoints] =
+    useState<OAuthClientEndpoints | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [clientTab, setClientTab] = useState<
-    "antigravity" | "claude" | "codex" | "cursor" | "other"
-  >("antigravity");
+    "gemini" | "antigravity" | "claude" | "codex" | "cursor" | "other"
+  >("gemini");
   const [showJsonConfig, setShowJsonConfig] = useState(false);
   const [showToolsCatalog, setShowToolsCatalog] = useState(false);
   const [freshRawToken, setFreshRawToken] = useState<string | null>(null);
+  const [freshOAuthCreds, setFreshOAuthCreds] = useState<{
+    name: string;
+    client_id: string;
+    client_secret: string;
+  } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [patModalOpen, setPatModalOpen] = useState(false);
@@ -136,16 +148,29 @@ export function GooglyMcpTab() {
   );
   const [creatingPat, setCreatingPat] = useState(false);
 
+  const [oauthModalOpen, setOAuthModalOpen] = useState(false);
+  const [oauthName, setOAuthName] = useState("");
+  const [oauthRedirects, setOAuthRedirects] = useState("");
+  const [oauthScopes, setOAuthScopes] = useState<string[]>(
+    ALL_PAT_SCOPES.map((s) => s.id)
+  );
+  const [creatingOAuth, setCreatingOAuth] = useState(false);
+
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
-      const [infoRes, tokRes] = await Promise.allSettled([
+      const [infoRes, tokRes, oauthRes] = await Promise.allSettled([
         api.mcp.getServerInfo(),
         api.mcp.listTokens(),
+        api.mcp.listOAuthClients(),
       ]);
       if (infoRes.status === "fulfilled") setServerInfo(infoRes.value);
       if (tokRes.status === "fulfilled") setTokens(tokRes.value.items || []);
+      if (oauthRes.status === "fulfilled") {
+        setOauthClients(oauthRes.value.items || []);
+        setOauthEndpoints(oauthRes.value.endpoints);
+      }
     } finally {
       setLoading(false);
     }
@@ -314,12 +339,90 @@ export function GooglyMcpTab() {
     }
   };
 
+  const toggleOAuthScope = (scopeId: string) => {
+    setOAuthScopes((prev) =>
+      prev.includes(scopeId)
+        ? prev.filter((s) => s !== scopeId)
+        : [...prev, scopeId]
+    );
+  };
+
+  const handleCreateOAuthClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oauthName.trim()) return;
+    setCreatingOAuth(true);
+    try {
+      const redirects = oauthRedirects
+        .split(/[\n,]/)
+        .map((u) => u.trim())
+        .filter(Boolean);
+      const res = await api.mcp.createOAuthClient({
+        name: oauthName.trim(),
+        redirect_uris: redirects,
+        scopes: oauthScopes,
+      });
+      setFreshOAuthCreds({
+        name: res.client.name,
+        client_id: res.client.client_id,
+        client_secret: res.client_secret,
+      });
+      setOauthClients((prev) => [res.client, ...prev]);
+      setOAuthModalOpen(false);
+      setOAuthName("");
+      setOAuthRedirects("");
+      toast.success(
+        "OAuth app created",
+        "Copy the Client Secret now — shown once."
+      );
+    } catch (err) {
+      toast.error(
+        "Failed to create OAuth app",
+        err instanceof ApiError ? err.detail : undefined
+      );
+    } finally {
+      setCreatingOAuth(false);
+    }
+  };
+
+  const handleRevokeOAuthClient = async (client: OAuthClientOut) => {
+    if (
+      !window.confirm(
+        `Revoke OAuth app "${client.name}" and invalidate its active tokens?`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.mcp.revokeOAuthClient(client.id);
+      await loadData();
+      toast.success("OAuth app revoked");
+    } catch (err) {
+      toast.error(
+        "Revoke failed",
+        err instanceof ApiError ? err.detail : undefined
+      );
+    }
+  };
+
+  const authBase =
+    oauthEndpoints?.issuer ||
+    (mcpEndpoint.endsWith("/mcp")
+      ? mcpEndpoint.slice(0, -4)
+      : API_BASE_URL);
+  const authUrl =
+    oauthEndpoints?.authorization_url || `${authBase}/oauth/authorize`;
+  const tokenUrl = oauthEndpoints?.token_url || `${authBase}/oauth/token`;
+  const metadataUrl =
+    oauthEndpoints?.metadata_url ||
+    `${authBase}/.well-known/oauth-authorization-server`;
+
   const toolsCatalog =
     serverInfo?.tools && serverInfo.tools.length > 0
       ? serverInfo.tools
       : FALLBACK_12_TOOLS;
 
-  const activeSnippet = clientSnippets[clientTab];
+  const activeSnippet =
+    clientTab === "gemini" ? null : clientSnippets[clientTab];
 
   if (loading) {
     return (
@@ -357,15 +460,100 @@ export function GooglyMcpTab() {
           </div>
         </div>
 
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={() => setPatModalOpen(true)}
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Generate token
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setOAuthModalOpen(true)}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            New OAuth app
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => setPatModalOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Generate token
+          </Button>
+        </div>
       </div>
+
+      {/* One-Time OAuth Client Secret Reveal */}
+      {freshOAuthCreds && (
+        <div className="rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-sidebar)] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-[var(--ink-primary)]">
+              OAuth credentials for {freshOAuthCreds.name} — copy the Client
+              Secret now, it won&apos;t be shown again.
+            </span>
+            <button
+              type="button"
+              onClick={() => setFreshOAuthCreds(null)}
+              className="text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="flex items-center gap-2 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px] uppercase tracking-wide text-[var(--ink-muted)]">
+                  Client ID
+                </div>
+                <code className="block truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                  {freshOAuthCreds.client_id}
+                </code>
+              </div>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() =>
+                  void copyText(
+                    freshOAuthCreds.client_id,
+                    "fresh-cid",
+                    "Client ID"
+                  )
+                }
+              >
+                {copiedKey === "fresh-cid" ? (
+                  <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </div>
+            <div className="flex items-center gap-2 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px] uppercase tracking-wide text-[var(--ink-muted)]">
+                  Client Secret
+                </div>
+                <code className="block truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                  {freshOAuthCreds.client_secret}
+                </code>
+              </div>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() =>
+                  void copyText(
+                    freshOAuthCreds.client_secret,
+                    "fresh-csec",
+                    "Client Secret"
+                  )
+                }
+              >
+                {copiedKey === "fresh-csec" ? (
+                  <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* One-Time Raw Token Reveal */}
       {freshRawToken && (
@@ -413,10 +601,17 @@ export function GooglyMcpTab() {
             value={clientTab}
             onChange={(v) =>
               setClientTab(
-                v as "antigravity" | "claude" | "codex" | "cursor" | "other"
+                v as
+                  | "gemini"
+                  | "antigravity"
+                  | "claude"
+                  | "codex"
+                  | "cursor"
+                  | "other"
               )
             }
             items={[
+              { id: "gemini", label: "Gemini / Spark" },
               { id: "antigravity", label: "Antigravity" },
               { id: "claude", label: "Claude Code" },
               { id: "codex", label: "Codex" },
@@ -426,7 +621,58 @@ export function GooglyMcpTab() {
           />
         </div>
 
-        {activeSnippet.cli ? (
+        {clientTab === "gemini" || !activeSnippet ? (
+          <div className="space-y-3 rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[12.5px] text-[var(--ink-secondary)]">
+                Supports OAuth 2.1 (Authorization Code + PKCE S256 &amp; Client
+                Credentials) and RFC 9728 / RFC 8414 discovery.
+              </p>
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => setOAuthModalOpen(true)}
+              >
+                <Plus className="h-3 w-3" />
+                Create Client ID &amp; Secret
+              </Button>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {[
+                { key: "mcp-url", label: "MCP Server URL", val: mcpEndpoint },
+                { key: "auth-url", label: "Authorization URL", val: authUrl },
+                { key: "tok-url", label: "Token URL", val: tokenUrl },
+                { key: "meta-url", label: "OAuth Metadata URL", val: metadataUrl },
+              ].map((row) => (
+                <div
+                  key={row.key}
+                  className="flex items-center justify-between gap-2 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      {row.label}
+                    </div>
+                    <code className="block truncate font-mono text-[11.5px] text-[var(--ink-primary)]">
+                      {row.val}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(row.val, row.key, row.label)}
+                    className="shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                    title={`Copy ${row.label}`}
+                  >
+                    {copiedKey === row.key ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : activeSnippet.cli ? (
           <div className="space-y-2.5">
             <div className="relative rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-3.5 pr-20">
               <pre className="overflow-x-auto font-mono text-[12px] leading-relaxed text-[var(--ink-primary)]">
@@ -528,6 +774,82 @@ export function GooglyMcpTab() {
               )}
               Copy
             </Button>
+          </div>
+        )}
+      </section>
+
+      {/* OAuth Apps (Gemini / Spark) */}
+      <section className="space-y-3 border-t border-[var(--border-hairline)] pt-6">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[14px] font-semibold text-[var(--ink-primary)] tabular-nums">
+            OAuth apps ({oauthClients.length})
+          </h2>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => setOAuthModalOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New OAuth app
+          </Button>
+        </div>
+
+        {oauthClients.length === 0 ? (
+          <p className="py-3 text-[13px] text-[var(--ink-muted)]">
+            No OAuth apps yet. Create one to get a Client ID &amp; Secret for
+            Gemini / Spark.
+          </p>
+        ) : (
+          <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+            {oauthClients.map((oc) => (
+              <div
+                key={oc.id}
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                    <span className="truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
+                      {oc.name}
+                    </span>
+                    {oc.is_dynamic && (
+                      <span className="rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)]">
+                        Dynamic
+                      </span>
+                    )}
+                    <StatusDot tone="success" label="Active" />
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-3 pl-6 text-[12px] text-[var(--ink-muted)]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(oc.client_id, `cid-${oc.id}`, "Client ID")
+                      }
+                      className="inline-flex items-center gap-1 font-mono hover:text-[var(--ink-primary)] cursor-pointer"
+                      title="Copy Client ID"
+                    >
+                      <span>{oc.client_id}</span>
+                      <Copy className="h-3 w-3" />
+                    </button>
+                    {oc.client_secret_prefix && (
+                      <span className="font-mono">
+                        {oc.client_secret_prefix}••••
+                      </span>
+                    )}
+                    <span>{summarizeScopes(oc.scopes)}</span>
+                  </div>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="text-[var(--ink-muted)] hover:text-[var(--status-danger)]"
+                  onClick={() => void handleRevokeOAuthClient(oc)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Revoke
+                </Button>
+              </div>
+            ))}
           </div>
         )}
       </section>
@@ -748,6 +1070,104 @@ export function GooglyMcpTab() {
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleScope(sc.id)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span className="font-mono text-[11.5px]">{sc.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Create OAuth App Modal */}
+      <Modal
+        open={oauthModalOpen}
+        onClose={() => setOAuthModalOpen(false)}
+        title="New OAuth app (Gemini / Spark)"
+        description="Generates a Client ID and Client Secret for OAuth 2.1 MCP clients."
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setOAuthModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              loading={creatingOAuth}
+              disabled={!oauthName.trim() || oauthScopes.length === 0}
+              onClick={handleCreateOAuthClient}
+            >
+              Create OAuth app
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={handleCreateOAuthClient} className="space-y-4">
+          <Input
+            label="App name"
+            value={oauthName}
+            onChange={(e) => setOAuthName(e.target.value)}
+            placeholder="e.g. Gemini Spark Workspace"
+            required
+          />
+
+          <Textarea
+            label="Redirect URIs (optional)"
+            value={oauthRedirects}
+            onChange={(e) => setOAuthRedirects(e.target.value)}
+            placeholder="Leave blank to allow any https:// or http://localhost callback, or paste one URL per line"
+            rows={2}
+            className="font-mono text-[12px]"
+          />
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] font-medium text-[var(--ink-primary)]">
+                Allowed scopes ({oauthScopes.length})
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setOAuthScopes(
+                    oauthScopes.length === ALL_PAT_SCOPES.length
+                      ? ALL_PAT_SCOPES.filter((s) => s.kind === "read").map(
+                          (s) => s.id
+                        )
+                      : ALL_PAT_SCOPES.map((s) => s.id)
+                  )
+                }
+                className="text-[12px] text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                {oauthScopes.length === ALL_PAT_SCOPES.length
+                  ? "Read-only"
+                  : "Select all"}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {ALL_PAT_SCOPES.map((sc) => {
+                const checked = oauthScopes.includes(sc.id);
+                return (
+                  <label
+                    key={sc.id}
+                    className={cn(
+                      "flex items-center gap-2 rounded-[7px] border px-2.5 py-2 text-[12px] cursor-pointer transition-colors",
+                      checked
+                        ? "border-[var(--border-strong)] bg-[var(--bg-hover)] text-[var(--ink-primary)]"
+                        : "border-[var(--border-hairline)] text-[var(--ink-secondary)]"
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleOAuthScope(sc.id)}
                       className="accent-[var(--accent)]"
                     />
                     <span className="font-mono text-[11.5px]">{sc.label}</span>

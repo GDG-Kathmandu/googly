@@ -186,6 +186,7 @@ async def embed_text(
     *,
     task_type: str,
     title: str | None = None,
+    credentials: ResolvedAiCredentials | None = None,
 ) -> tuple[list[float], str] | None:
     """Embed text using configured Gemini embedding model (default: gemini-embedding-001).
 
@@ -206,7 +207,7 @@ async def embed_text(
         if cached is not None:
             return cached, model
 
-    resolved = await _resolve_embedding_credentials(db, user)
+    resolved = credentials or await _resolve_embedding_credentials(db, user)
     if resolved is None or resolved.source == "none":
         return None
 
@@ -253,6 +254,27 @@ async def embed_text(
 
 
 async def ensure_document_embedding(
+    db: AsyncSession,
+    doc: KbDocument,
+    user: User | None = None,
+    *,
+    force: bool = False,
+    commit: bool = False,
+    chunks: bool = True,
+) -> bool:
+    """Embed a document (whole-doc vector + chunk-level vectors) if missing or stale."""
+    changed = await _ensure_doc_vector(db, doc, user, force=force, commit=commit)
+    if chunks:
+        try:
+            from app.services.kb_chunking import index_document_chunks
+
+            await index_document_chunks(db, doc, user, force=force, commit=commit)
+        except Exception:
+            logger.warning("Chunk indexing failed for KB doc '%s'", doc.slug, exc_info=True)
+    return changed
+
+
+async def _ensure_doc_vector(
     db: AsyncSession,
     doc: KbDocument,
     user: User | None = None,
@@ -384,7 +406,21 @@ async def reindex_missing_embeddings(
             logger.warning("Failed to reindex embedding for KB doc '%s'", doc.slug, exc_info=True)
             failed += 1
 
-    if indexed > 0:
+    # Chunk-level index (skips cheaply when a document's chunks are already current).
+    from app.services.kb_chunking import index_document_chunks
+
+    chunk_budget = effective_limit
+    for doc in docs:
+        if chunk_budget <= 0:
+            break
+        try:
+            before = await index_document_chunks(db, doc, user, force=force, commit=False)
+            if before:
+                chunk_budget -= 1
+        except Exception:
+            logger.warning("Chunk reindex failed for KB doc '%s'", doc.slug, exc_info=True)
+
+    if indexed > 0 or docs:
         await db.commit()
 
     return {

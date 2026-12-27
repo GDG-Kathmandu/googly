@@ -591,13 +591,21 @@ async def read_google_doc_markdown(
         meta_resp = await client.get(
             f"{GOOGLE_DRIVE_API}/files/{file_id}",
             params={
-                "fields": "id,name,webViewLink,modifiedTime",
+                "fields": "id,name,mimeType,size,webViewLink,modifiedTime",
                 "supportsAllDrives": "true",
             },
             headers=headers,
         )
-        if meta_resp.status_code == 404:
-            raise GooglyError(status_code=404, detail="Google Doc not found", code="GOOGLE_DOC_NOT_FOUND")
+        if meta_resp.status_code in (403, 404):
+            sa = oauth.get("email") or workspace_service_account() or "the Googly Google account"
+            raise GooglyError(
+                status_code=404,
+                detail=(
+                    "Googly can't open this file. Share it with "
+                    f"{sa} (Viewer is enough) and try again."
+                ),
+                code="GOOGLE_DOC_NOT_FOUND",
+            )
         if meta_resp.status_code >= 400:
             raise GooglyError(
                 status_code=502,
@@ -605,6 +613,41 @@ async def read_google_doc_markdown(
                 code="GOOGLE_DRIVE_ERROR",
             )
         meta = meta_resp.json()
+
+        # Uploaded Office/PDF/text files (e.g. a .docx opened in Google Docs) are not native
+        # Docs, so the Docs API and Markdown export both reject them. Download + parse instead.
+        mime = meta.get("mimeType") or ""
+        if mime and mime != "application/vnd.google-apps.document":
+            if mime.startswith("application/vnd.google-apps."):
+                raise GooglyError(
+                    status_code=422,
+                    detail="That Google file isn't a Doc. Paste a Docs, Sheets or Slides link.",
+                    code="GOOGLE_UNSUPPORTED_TYPE",
+                )
+            media = await client.get(
+                f"{GOOGLE_DRIVE_API}/files/{file_id}",
+                params={"alt": "media", "supportsAllDrives": "true"},
+                headers=headers,
+                timeout=60.0,
+            )
+            if media.status_code >= 400:
+                raise GooglyError(
+                    status_code=502,
+                    detail=f"Could not download the file from Drive ({media.status_code}).",
+                    code="GOOGLE_DRIVE_DOWNLOAD_FAILED",
+                )
+            from app.services.document_extract import extract_document
+
+            extracted = extract_document(meta.get("name") or "", mime, media.content)
+            return {
+                "file_id": meta.get("id", file_id),
+                "name": re.sub(r"\.(docx?|pdf|pptx?|xlsx?|txt|md|csv)$", "", meta.get("name") or "", flags=re.I)
+                or extracted.title,
+                "web_view_link": meta.get("webViewLink")
+                or f"https://drive.google.com/file/d/{file_id}/view",
+                "modified_time": meta.get("modifiedTime"),
+                "content_md": extracted.content_md,
+            }
 
         # Check Google Docs v1 API with includeTabsContent=true first so multi-tab docs
         # do not silently lose tabs 2..N (Drive markdown export only includes tab 1).

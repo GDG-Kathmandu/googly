@@ -84,6 +84,7 @@ class MessageOut(GooglyBaseModel):
     sender_name: str | None = None
     role: str
     content: str
+    thought_md: str | None = None
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     citations: list[dict[str, Any]] = Field(default_factory=list)
     attachments: list[dict[str, Any]] = Field(default_factory=list)

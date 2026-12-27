@@ -40,6 +40,7 @@ export interface ChatStreamState {
   completedMessage: MessageOut | null;
   completedTitle: string | null;
   partialMessage: MessageOut | null;
+  startedAt: number;
   updatedAt: number;
 }
 
@@ -108,6 +109,33 @@ function getToolStageLabel(toolName: string): string {
       return "Generating image...";
     case "render_html_artifact":
       return "Rendering artifact...";
+    case "list_google_docs":
+    case "read_google_doc":
+    case "export_to_google_doc":
+    case "append_google_doc":
+    case "update_google_doc":
+    case "sync_linked_google_docs":
+      return "Working with Google Docs...";
+    case "list_google_sheets":
+    case "read_google_sheet":
+    case "create_google_sheet":
+    case "append_google_sheet_rows":
+    case "update_google_sheet_values":
+    case "manage_google_sheet_tabs":
+    case "batch_update_google_sheet_values":
+    case "clear_google_sheet_range":
+    case "format_google_sheet":
+    case "sort_google_sheet_range":
+    case "find_replace_google_sheet":
+    case "modify_google_sheet_dimension":
+    case "add_google_sheet_chart":
+    case "add_google_sheet_dropdown":
+      return "Working with Google Sheets...";
+    case "list_google_slides":
+    case "read_google_presentation":
+    case "create_google_presentation":
+    case "add_google_slide":
+      return "Working with Google Slides...";
     default:
       return `Running ${toolName}...`;
   }
@@ -274,6 +302,7 @@ export function ChatStreamProvider({
           completedMessage: null,
           completedTitle: null,
           partialMessage: null,
+          startedAt: Date.now(),
           updatedAt: Date.now(),
         },
       }));
@@ -517,6 +546,7 @@ export function ChatStreamProvider({
                       sender_id: null,
                       role: "assistant",
                       content: asst.content,
+                      thought_md: asst.thought || null,
                       tool_calls: asst.toolCalls,
                       citations: asst.citations,
                       artifacts: asst.artifacts,

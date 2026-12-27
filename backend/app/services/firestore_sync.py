@@ -15,12 +15,16 @@ from app.models import (
     ChatCollaborator,
     EventSpace,
     Invite,
+    KbChunk,
     KbDocument,
     KbRevision,
     McpServer,
     McpToken,
     Memory,
     Message,
+    OAuthAuthCode,
+    OAuthClient,
+    OAuthToken,
     Reference,
     Skill,
     SocialDesign,
@@ -32,7 +36,7 @@ from app.models import (
 
 logger = logging.getLogger("googly.firestore_sync")
 
-# All 17 SQLAlchemy ORM models in topological FK order (parents before children).
+# All 21 SQLAlchemy ORM models in topological FK order (parents before children).
 SYNCED_MODELS: list[type[Any]] = [
     User,
     WorkspaceSettings,
@@ -46,7 +50,11 @@ SYNCED_MODELS: list[type[Any]] = [
     McpServer,
     McpToken,
     SocialDesign,
+    OAuthClient,
+    OAuthAuthCode,
+    OAuthToken,
     KbRevision,
+    KbChunk,
     ChatCollaborator,
     Message,
     ChatArtifact,
