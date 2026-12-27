@@ -109,6 +109,7 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    thought_md: Mapped[str | None] = mapped_column(Text, nullable=True)
     tool_calls_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     citations_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     attachments_json: Mapped[str] = mapped_column(

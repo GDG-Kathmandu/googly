@@ -126,6 +126,39 @@ class KbRevision(Base):
     editor = relationship("User", foreign_keys=[edited_by_id])
 
 
+class KbChunk(Base):
+    """A retrieval-sized slice of a KB document with its own embedding (chunk-level RAG)."""
+
+    __tablename__ = "kb_chunks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    doc_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("kb_documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    heading: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    embedding_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    @property
+    def embedding_vector(self) -> list[float] | None:
+        if not self.embedding_json:
+            return None
+        try:
+            parsed = json.loads(self.embedding_json)
+            return [float(x) for x in parsed] if isinstance(parsed, list) and parsed else None
+        except (TypeError, ValueError):
+            return None
+
+
 class Skill(Base):
     __tablename__ = "skills"
 

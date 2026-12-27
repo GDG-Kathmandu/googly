@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -40,6 +40,7 @@ export interface MessageItemProps {
   showSenderName?: boolean;
   isLatestAssistant?: boolean;
   isStreaming?: boolean;
+  startedAt?: number | null;
   streamingStageLabel?: string | null;
   thoughtText?: string | null;
   generatedAssets?: ChatAsset[];
@@ -298,6 +299,7 @@ export function MessageItem({
   showSenderName = false,
   isLatestAssistant = false,
   isStreaming = false,
+  startedAt = null,
   streamingStageLabel,
   thoughtText,
   generatedAssets,
@@ -310,12 +312,32 @@ export function MessageItem({
   readOnlyActions = false,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
-  const [showThought, setShowThought] = useState(false);
+  const [userToggledThought, setUserToggledThought] = useState<boolean | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!isStreaming || !startedAt) {
+      setElapsedMs(0);
+      return;
+    }
+    setElapsedMs(Math.max(0, Date.now() - startedAt));
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [isStreaming, startedAt]);
 
   const renderedContent = useMemo(
     () => rewriteLegacyKbCitations(message.content || "", message.citations),
     [message.content, message.citations]
   );
+
+  const effectiveThought = (thoughtText || message.thought_md || "").trim();
+  const isActivelyThinking = Boolean(
+    isStreaming && effectiveThought && !renderedContent
+  );
+  const showThought =
+    userToggledThought !== null ? userToggledThought : isActivelyThinking;
 
   const handleCopy = async () => {
     try {
@@ -400,10 +422,15 @@ export function MessageItem({
 
       <div className="min-w-0 flex-1">
         {/* Live Streaming Stage */}
-        {isStreaming && streamingStageLabel && !message.content && (
-          <div className="mb-2 flex items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-muted)] animate-pulse" />
-            <span>{streamingStageLabel}</span>
+        {isStreaming && (streamingStageLabel || !renderedContent) && (
+          <div className="mb-2.5 inline-flex items-center gap-2 rounded-[7px] border border-[var(--border-hairline)] bg-[var(--bg-hover)] px-2.5 py-1 text-[12.5px] text-[var(--ink-secondary)]">
+            <span className="h-2 w-2 rounded-full bg-[var(--accent)] animate-pulse" />
+            <span>{streamingStageLabel || "Thinking..."}</span>
+            {elapsedMs > 0 && (
+              <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                {(elapsedMs / 1000).toFixed(1)}s
+              </span>
+            )}
           </div>
         )}
 
@@ -412,27 +439,29 @@ export function MessageItem({
           <ToolCallAccordion
             toolCalls={message.tool_calls}
             defaultExpanded={false}
+            isStreaming={isStreaming}
           />
         )}
 
-        {/* Collapsible Reasoning Trace */}
-        {thoughtText && (
+        {/* Live / Persisted Reasoning Trace */}
+        {effectiveThought && (
           <div className="mb-2.5">
             <button
               type="button"
-              onClick={() => setShowThought((prev) => !prev)}
-              className="inline-flex items-center gap-1 py-0.5 text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              onClick={() => setUserToggledThought(!showThought)}
+              className="inline-flex items-center gap-1.5 py-0.5 text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
               {showThought ? (
                 <ChevronDown className="h-3.5 w-3.5" />
               ) : (
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
-              <span>Reasoning</span>
+              <Brain className={cn("h-3.5 w-3.5", isActivelyThinking && "text-[var(--accent)] animate-pulse")} />
+              <span>{isActivelyThinking ? "Thinking live..." : "Thought process"}</span>
             </button>
             {showThought && (
-              <div className="mt-1 ml-1.5 border-l border-[var(--border-hairline)] pl-3 text-[12.5px] leading-relaxed text-[var(--ink-secondary)] whitespace-pre-wrap">
-                {thoughtText}
+              <div className="mt-1 ml-1.5 max-h-60 overflow-y-auto border-l-2 border-[var(--border-hairline)] pl-3 text-[12.5px] leading-relaxed text-[var(--ink-secondary)] whitespace-pre-wrap">
+                {effectiveThought}
               </div>
             )}
           </div>

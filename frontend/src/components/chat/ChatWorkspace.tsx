@@ -840,6 +840,7 @@ export function ChatWorkspace({
                       }}
                       modelLabel={selectedModel}
                       isStreaming={isStreaming}
+                      startedAt={activeStream?.startedAt ?? null}
                       streamingStageLabel={streamStage}
                       thoughtText={streamingAssistant.thought || null}
                       generatedAssets={streamingAssistant.generatedAssets}

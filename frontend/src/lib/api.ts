@@ -16,6 +16,8 @@ import type {
   CreateMcpTokenRequest,
   CreateMcpTokenResponse,
   CreateMemoryRequest,
+  CreateOAuthClientRequest,
+  CreateOAuthClientResponse,
   CreateReferenceRequest,
   CreateSkillRequest,
   EventSpaceCreateRequest,
@@ -63,6 +65,8 @@ import type {
   McpTokenOut,
   MemoryOut,
   ModelsListResponse,
+  OAuthAuthorizeInfoOut,
+  OAuthClientListResponse,
   PromoteMemoryRequest,
   PromoteMessageToKbRequest,
   PromoteReferenceRequest,
@@ -178,7 +182,8 @@ export async function apiFetch<T>(
   const { body, headers: customHeaders, skipAuth, ...rest } = options;
   const headers = new Headers(customHeaders);
 
-  if (body !== undefined && !headers.has("Content-Type")) {
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
+  if (body !== undefined && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -198,8 +203,8 @@ export async function apiFetch<T>(
       body:
         body === undefined
           ? undefined
-          : typeof body === "string"
-            ? body
+          : typeof body === "string" || isFormData
+            ? (body as BodyInit)
             : JSON.stringify(body),
     });
   } catch (err) {
@@ -520,6 +525,17 @@ export const api = {
     }) => apiFetch<KbListResponse>(`/api/v1/kb${buildQuery(params)}`),
     get: (idOrSlug: string) =>
       apiFetch<KbDocOut>(`/api/v1/kb/${encodeURIComponent(idOrSlug)}`),
+    upload: (
+      file: File,
+      opts: { title?: string; tags?: string[]; event_space_id?: string | null } = {}
+    ) => {
+      const form = new FormData();
+      form.append("file", file);
+      if (opts.title?.trim()) form.append("title", opts.title.trim());
+      if (opts.tags?.length) form.append("tags", opts.tags.join(","));
+      if (opts.event_space_id) form.append("event_space_id", opts.event_space_id);
+      return apiFetch<KbDocOut>("/api/v1/kb/upload", { method: "POST", body: form });
+    },
     create: (data: CreateKbDocRequest) =>
       apiFetch<KbDocOut>("/api/v1/kb", {
         method: "POST",
@@ -962,6 +978,40 @@ export const api = {
         `/api/v1/integrations/mcp-tokens/${encodeURIComponent(id)}`,
         { method: "DELETE" }
       ),
+    listOAuthClients: () =>
+      apiFetch<OAuthClientListResponse>("/api/v1/integrations/oauth-clients"),
+    createOAuthClient: (data: CreateOAuthClientRequest) =>
+      apiFetch<CreateOAuthClientResponse>("/api/v1/integrations/oauth-clients", {
+        method: "POST",
+        body: data,
+      }),
+    revokeOAuthClient: (id: string) =>
+      apiFetch<void>(
+        `/api/v1/integrations/oauth-clients/${encodeURIComponent(id)}`,
+        { method: "DELETE" }
+      ),
+    getOAuthAuthorizeInfo: (params: {
+      client_id: string;
+      redirect_uri: string;
+      scope?: string | null;
+    }) =>
+      apiFetch<OAuthAuthorizeInfoOut>(
+        `/api/v1/oauth/authorize-info${buildQuery(params)}`
+      ),
+    submitOAuthDecision: (data: {
+      approve: boolean;
+      client_id: string;
+      redirect_uri: string;
+      scope?: string | null;
+      state?: string | null;
+      code_challenge?: string | null;
+      code_challenge_method?: string | null;
+      resource?: string | null;
+    }) =>
+      apiFetch<{ redirect_to: string }>("/api/v1/oauth/authorize/decision", {
+        method: "POST",
+        body: data,
+      }),
     getServerInfo: () =>
       apiFetch<GooglyMcpInfoOut>("/mcp/info", { skipAuth: true }),
   },

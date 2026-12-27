@@ -43,6 +43,7 @@ from app.services.ai_provider import (
 )
 from app.services.assets_service import generate_image_asset, serialize_chat_asset
 from app.services.external_mcp import call_external_mcp_tool, test_external_mcp_server
+from app.services.sheets_tools import SHEET_TOOLS, SHEET_TOOLS_BY_NAME, run_sheet_tool
 from app.services.google_docs import (
     add_slide_to_presentation,
     append_google_sheet_rows,
@@ -98,6 +99,7 @@ def serialize_message(msg: Message, sender_name: str | None = None) -> dict[str,
         sender_name=sender_name,
         role=msg.role,
         content=msg.content,
+        thought_md=msg.thought_md,
         tool_calls=msg.tool_calls,
         citations=msg.citations,
         attachments=msg.attachments,
@@ -105,6 +107,67 @@ def serialize_message(msg: Message, sender_name: str | None = None) -> dict[str,
         created_at=ensure_utc(msg.created_at),
     )
     return out.model_dump(mode="json")
+
+
+_FRIENDLY_TOOL_STATUS: dict[str, str] = {
+    "search_knowledge_base": "Searching Knowledge Base",
+    "get_kb_document": "Reading Knowledge Base document",
+    "search_memories": "Checking workspace memory",
+    "save_user_memory": "Saving personal memory",
+    "save_global_memory": "Saving workspace memory",
+    "update_memory": "Updating memory",
+    "delete_memory": "Deleting memory",
+    "add_reference": "Saving reference",
+    "list_references": "Listing references",
+    "list_skills": "Checking skills",
+    "get_skill": "Reading skill playbook",
+    "generate_image": "Generating image",
+    "render_html_artifact": "Rendering visual artifact",
+    "list_google_docs": "Searching Google Docs",
+    "read_google_doc": "Reading Google Doc",
+    "export_to_google_doc": "Exporting to Google Doc",
+    "append_google_doc": "Appending to Google Doc",
+    "update_google_doc": "Updating Google Doc",
+    "sync_linked_google_docs": "Syncing linked Google Docs",
+    "list_google_sheets": "Searching Google Sheets",
+    "read_google_sheet": "Reading Google Sheet",
+    "create_google_sheet": "Creating Google Sheet",
+    "append_google_sheet_rows": "Appending rows to Google Sheet",
+    "update_google_sheet_values": "Updating Google Sheet cells",
+    "manage_google_sheet_tabs": "Updating Google Sheet tabs",
+    "batch_update_google_sheet_values": "Writing batch values to Google Sheet",
+    "clear_google_sheet_range": "Clearing Google Sheet range",
+    "format_google_sheet": "Formatting Google Sheet",
+    "sort_google_sheet_range": "Sorting Google Sheet range",
+    "find_replace_google_sheet": "Finding and replacing in Google Sheet",
+    "modify_google_sheet_dimension": "Updating Google Sheet rows/columns",
+    "add_google_sheet_chart": "Adding Google Sheet chart",
+    "add_google_sheet_dropdown": "Adding Google Sheet dropdowns",
+    "list_google_slides": "Searching Google Slides",
+    "read_google_presentation": "Reading Google Slides",
+    "create_google_presentation": "Creating Google Slides deck",
+    "add_google_slide": "Adding slide to presentation",
+}
+
+
+def _friendly_tool_status(tool_name: str, args: dict[str, Any] | None = None) -> str:
+    base = _FRIENDLY_TOOL_STATUS.get(tool_name)
+    if not base:
+        return f"Running {tool_name}..."
+    arg_hint = ""
+    if isinstance(args, dict):
+        hint_val = args.get("title") or args.get("query") or args.get("range_a1")
+        if isinstance(hint_val, str) and hint_val.strip():
+            trimmed = hint_val.strip()[:42]
+            arg_hint = f': "{trimmed}"'
+    return f"{base}{arg_hint}..."
+
+
+def _build_thinking_config() -> types.ThinkingConfig | None:
+    try:
+        return types.ThinkingConfig(include_thoughts=True)
+    except Exception:
+        return None
 
 
 def _clean_json_schema(schema: Any) -> dict[str, Any]:
@@ -1414,6 +1477,9 @@ async def _execute_builtin_tool(
             speaker_notes=str(args.get("speaker_notes") or ""),
         )
 
+    if tool_name in SHEET_TOOLS_BY_NAME:
+        return await run_sheet_tool(db, user, tool_name, args)
+
     return {"error": f"Unknown built-in tool '{tool_name}'"}
 
 
@@ -1945,6 +2011,17 @@ async def stream_chat_turn(
         google_connected=google_connected,
         use_kb_grounding=use_kb_grounding,
     )
+    if google_connected:
+        _have = {d.name for d in declarations if d.name}
+        for _t in SHEET_TOOLS:
+            if _t["name"] not in _have:
+                declarations.append(
+                    types.FunctionDeclaration(
+                        name=_t["name"],
+                        description=_t["description"],
+                        parameters_json_schema=_t["schema"],
+                    )
+                )
     used_tool_names = {d.name for d in declarations if d.name}
 
     mcp_dispatch_map: dict[str, tuple[McpServer, str]] = {}
@@ -2030,6 +2107,7 @@ async def stream_chat_turn(
     # 6. Execute Manual Agentic Tool-Calling Loop
     client = create_genai_client(resolved_creds)
     collected_text_parts: list[str] = []
+    collected_thought_parts: list[str] = []
     recorded_tool_calls: list[dict[str, Any]] = []
     turn_side_effects: dict[str, list[Any]] = {
         "sse_events": [],
@@ -2039,13 +2117,21 @@ async def stream_chat_turn(
     }
     first_token_ms: int | None = None
     rounds_run = 0
+    thinking_cfg = _build_thinking_config()
 
     try:
         for _round in range(MAX_TOOL_ROUNDS):
             rounds_run = _round + 1
             yield format_sse_event(
                 "status",
-                {"stage": "thinking", "label": f"Generating with {effective_model}..."},
+                {
+                    "stage": "thinking",
+                    "label": (
+                        "Synthesizing results..."
+                        if _round > 0
+                        else f"Thinking with {effective_model}..."
+                    ),
+                },
             )
 
             gen_config = types.GenerateContentConfig(
@@ -2053,14 +2139,36 @@ async def stream_chat_turn(
                 tools=gemini_tools,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                 temperature=0.4,
+                thinking_config=thinking_cfg,
             )
 
             # SDK quirk: ALWAYS await generate_content_stream BEFORE async for
-            stream = await client.aio.models.generate_content_stream(
-                model=effective_model,
-                contents=contents,
-                config=gen_config,
-            )
+            try:
+                stream = await client.aio.models.generate_content_stream(
+                    model=effective_model,
+                    contents=contents,
+                    config=gen_config,
+                )
+            except genai_errors.APIError as exc:
+                if (
+                    thinking_cfg is not None
+                    and getattr(exc, "code", None) == 400
+                    and "thinking" in str(exc).lower()
+                ):
+                    thinking_cfg = None
+                    gen_config = types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        tools=gemini_tools,
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                        temperature=0.4,
+                    )
+                    stream = await client.aio.models.generate_content_stream(
+                        model=effective_model,
+                        contents=contents,
+                        config=gen_config,
+                    )
+                else:
+                    raise
 
             round_model_parts: list[types.Part] = []
             round_function_calls: list[types.FunctionCall] = []
@@ -2081,6 +2189,7 @@ async def stream_chat_turn(
                             round_function_calls.append(part_fc)
                         elif part_text:
                             if is_thought:
+                                collected_thought_parts.append(part_text)
                                 yield format_sse_event("thought", {"delta": part_text})
                             else:
                                 if not streamed_any_token:
@@ -2112,7 +2221,10 @@ async def stream_chat_turn(
 
                 yield format_sse_event(
                     "status",
-                    {"stage": "calling_tool", "label": f"Running tool: {display_name}..."},
+                    {
+                        "stage": "calling_tool",
+                        "label": _friendly_tool_status(display_name, fc_args),
+                    },
                 )
                 yield format_sse_event(
                     "tool_call",
@@ -2253,6 +2365,7 @@ async def stream_chat_turn(
 
     # 7. Persist final assistant message and link any created artifacts
     final_content = "".join(collected_text_parts).strip()
+    final_thought = "".join(collected_thought_parts).strip() or None
     done_ts = utcnow()
     created_artifacts = turn_side_effects.get("artifacts") or []
     created_artifact_ids = turn_side_effects.get("artifact_ids") or []
@@ -2262,6 +2375,7 @@ async def stream_chat_turn(
         sender_id=None,
         role="assistant",
         content=final_content,
+        thought_md=final_thought,
         created_at=done_ts,
     )
     assistant_msg.tool_calls = recorded_tool_calls

@@ -220,6 +220,7 @@ async def _serialize_chat_detail(
             sender_name=sender_names.get(m.sender_id) if m.sender_id else None,
             role=m.role,
             content=m.content,
+            thought_md=m.thought_md,
             tool_calls=m.tool_calls,
             citations=m.citations,
             attachments=m.attachments,

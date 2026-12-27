@@ -16,6 +16,7 @@ from app.models import (
     McpToken,
     Memory,
     Message,
+    OAuthToken,
     Reference,
     Skill,
     User,
@@ -50,6 +51,7 @@ from app.services.kb_service import (
     slugify,
     update_kb_document,
 )
+from app.services.sheets_tools import SHEET_TOOLS, SHEET_TOOLS_BY_NAME, run_sheet_tool
 from app.services.spaces_service import (
     build_space_column_condition,
     resolve_event_space_id,
@@ -476,10 +478,33 @@ MCP_TOOL_CATALOG: list[dict[str, Any]] = [
     },
 ]
 
+_existing_mcp_tool_names = {t["name"] for t in MCP_TOOL_CATALOG}
+for _sheet_tool in SHEET_TOOLS:
+    if _sheet_tool["name"] not in _existing_mcp_tool_names:
+        MCP_TOOL_CATALOG.append(
+            {
+                "name": _sheet_tool["name"],
+                "required_scope": _sheet_tool["scope"],
+                "description": _sheet_tool["description"],
+                "inputSchema": _sheet_tool["schema"],
+            }
+        )
+
 TOOL_SCOPE_MAP: dict[str, str] = {t["name"]: t["required_scope"] for t in MCP_TOOL_CATALOG}
 
 
-def get_mcp_info_payload() -> dict[str, Any]:
+def get_mcp_info_payload(base_url: str | None = None) -> dict[str, Any]:
+    prefix = (base_url or "").rstrip("/")
+    oauth_info = {
+        "issuer": prefix or "/",
+        "authorization_endpoint": f"{prefix}/oauth/authorize",
+        "token_endpoint": f"{prefix}/oauth/token",
+        "registration_endpoint": f"{prefix}/oauth/register",
+        "metadata_endpoint": f"{prefix}/.well-known/oauth-authorization-server",
+        "resource_metadata_endpoint": f"{prefix}/.well-known/oauth-protected-resource",
+        "grant_types": ["authorization_code", "refresh_token", "client_credentials"],
+        "pkce_methods": ["S256"],
+    }
     return {
         "name": MCP_SERVER_NAME,
         "title": MCP_SERVER_TITLE,
@@ -487,7 +512,12 @@ def get_mcp_info_payload() -> dict[str, Any]:
         "protocol_version": MCP_PROTOCOL_VERSION,
         "transport": "streamable_http",
         "endpoint": "/mcp",
-        "auth": {"type": "bearer", "token_prefix": "googly_pat_"},
+        "auth": {
+            "type": "bearer",
+            "methods": ["oauth2", "pat"],
+            "token_prefix": "googly_pat_",
+        },
+        "oauth": oauth_info,
         "tools": MCP_TOOL_CATALOG,
     }
 
@@ -533,7 +563,7 @@ async def _can_user_read_chat(db: AsyncSession, chat: Chat, user: User) -> bool:
 async def execute_mcp_tool(
     db: AsyncSession,
     *,
-    pat: McpToken,
+    pat: McpToken | OAuthToken,
     user: User,
     name: str,
     arguments: dict[str, Any],
@@ -544,6 +574,9 @@ async def execute_mcp_tool(
 
     require_mcp_scope(pat, TOOL_SCOPE_MAP[name])
     args = arguments if isinstance(arguments, dict) else {}
+
+    if name in SHEET_TOOLS_BY_NAME:
+        return await run_sheet_tool(db, user, name, args)
 
     # 0. list_spaces
     if name == "list_spaces":
@@ -1190,7 +1223,7 @@ async def execute_mcp_tool(
 async def list_mcp_resources(
     db: AsyncSession,
     *,
-    pat: McpToken,
+    pat: McpToken | OAuthToken,
     user: User,
 ) -> dict[str, Any]:
     resources: list[dict[str, Any]] = []
@@ -1242,7 +1275,7 @@ async def list_mcp_resources(
 async def read_mcp_resource(
     db: AsyncSession,
     *,
-    pat: McpToken,
+    pat: McpToken | OAuthToken,
     user: User,
     uri: str,
 ) -> dict[str, Any]:

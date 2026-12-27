@@ -86,6 +86,7 @@ def rank_kb_documents(
     limit: int | None = None,
     query_embedding: list[float] | None = None,
     embedding_model: str | None = None,
+    chunk_matches: dict[str, Any] | None = None,
 ) -> list[KbSearchHit]:
     """Rank KB documents with BM25 + field boosts + optional Gemini embedding RRF + evidence priority."""
     q_clean = (query or "").strip()
@@ -211,6 +212,7 @@ def rank_kb_documents(
     similarities: list[float | None] = []
     any_semantic_scored = False
 
+    chunk_matches = chunk_matches or {}
     for doc in docs:
         sim: float | None = None
         if doc.embedding_model == target_model:
@@ -218,6 +220,11 @@ def rank_kb_documents(
             if doc_vec is not None and len(doc_vec) == len(query_embedding):
                 sim = cosine_similarity(query_embedding, doc_vec)
                 any_semantic_scored = True
+        cm = chunk_matches.get(doc.id)
+        if cm is not None:
+            any_semantic_scored = True
+            if sim is None or cm.similarity > sim:
+                sim = cm.similarity
         similarities.append(sim)
 
     # If no docs had matching embeddings, gracefully fall back to pure lexical BM25 scores
@@ -284,11 +291,16 @@ def rank_kb_documents(
         blended_score = (
             rrf_lex + rrf_sem + sim_bonus + lex_strength + anchor_bonus + evidence_bonus
         )
+        excerpt = extract_excerpt(doc.content_md, unique_q)
+        cm = chunk_matches.get(doc.id)
+        if cm is not None and cm.similarity >= SEMANTIC_MIN_SIMILARITY:
+            passage = extract_excerpt(cm.content, unique_q, max_chars=480)
+            excerpt = f"[{cm.heading}] {passage}" if cm.heading else passage
         hits.append(
             KbSearchHit(
                 document=doc,
                 score=round(blended_score, 4),
-                excerpt=extract_excerpt(doc.content_md, unique_q),
+                excerpt=excerpt,
                 search_mode="hybrid",
             )
         )
@@ -403,6 +415,7 @@ async def search_kb_documents(
     query_embedding: list[float] | None = None
     used_model: str | None = None
     search_mode = "lexical"
+    chunk_matches: dict[str, Any] = {}
 
     if q_clean and use_semantic and docs:
         from app.services.embeddings import embed_text, ensure_document_embedding
@@ -418,7 +431,7 @@ async def search_kb_documents(
                 for candidate in docs[:LAZY_EMBED_MAX_DOCS]:
                     try:
                         did_embed = await ensure_document_embedding(
-                            db, candidate, user=user, commit=False
+                            db, candidate, user=user, commit=False, chunks=False
                         )
                         if did_embed:
                             lazily_indexed += 1
@@ -438,7 +451,15 @@ async def search_kb_documents(
                     d.embedding_model == used_model and bool(d.embedding_json) for d in docs
                 )
 
-            if has_any_emb:
+            try:
+                from app.services.kb_chunking import best_chunk_matches
+
+                chunk_matches = await best_chunk_matches(
+                    db, [d.id for d in docs], query_embedding, used_model
+                )
+            except Exception:
+                logger.warning("Chunk-level retrieval failed", exc_info=True)
+            if has_any_emb or chunk_matches:
                 search_mode = "hybrid"
 
     hits = rank_kb_documents(
@@ -447,6 +468,7 @@ async def search_kb_documents(
         limit=limit,
         query_embedding=query_embedding if search_mode == "hybrid" else None,
         embedding_model=used_model if search_mode == "hybrid" else None,
+        chunk_matches=chunk_matches if search_mode == "hybrid" else None,
     )
 
     if search_meta is not None:

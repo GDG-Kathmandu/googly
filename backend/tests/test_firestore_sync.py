@@ -113,8 +113,8 @@ class FakeFirestoreClient:
 # ---------------------------------------------------------------------------
 
 
-def test_synced_models_covers_all_17_tables_in_topological_order() -> None:
-    assert len(SYNCED_MODELS) == 17
+def test_synced_models_covers_all_21_tables_in_topological_order() -> None:
+    assert len(SYNCED_MODELS) == 21
     names = [m.__tablename__ for m in SYNCED_MODELS]
     assert names == [
         "users",
@@ -129,7 +129,11 @@ def test_synced_models_covers_all_17_tables_in_topological_order() -> None:
         "mcp_servers",
         "mcp_tokens",
         "social_designs",
+        "oauth_clients",
+        "oauth_auth_codes",
+        "oauth_tokens",
         "kb_revisions",
+        "kb_chunks",
         "chat_collaborators",
         "messages",
         "chat_artifacts",

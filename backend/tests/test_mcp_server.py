@@ -30,6 +30,16 @@ EXPECTED_MCP_TOOLS = {
     "list_google_slides",
     "read_google_presentation",
     "add_google_slide",
+    "create_google_sheet",
+    "manage_google_sheet_tabs",
+    "batch_update_google_sheet_values",
+    "clear_google_sheet_range",
+    "format_google_sheet",
+    "sort_google_sheet_range",
+    "find_replace_google_sheet",
+    "modify_google_sheet_dimension",
+    "add_google_sheet_chart",
+    "add_google_sheet_dropdown",
 }
 
 
@@ -69,7 +79,7 @@ async def test_mcp_server_pat_auth_jsonrpc_tools_and_client_configs(client: Asyn
     assert info_resp.status_code == 200
     info = info_resp.json()
     assert info["name"] == "googly-workspace"
-    assert len(info["tools"]) == 24
+    assert len(info["tools"]) == len(EXPECTED_MCP_TOOLS)
     assert {t["name"] for t in info["tools"]} == EXPECTED_MCP_TOOLS
 
     # 2. Create PATs (googly_pat_...) for admin and non-admin organizer
@@ -138,7 +148,7 @@ async def test_mcp_server_pat_auth_jsonrpc_tools_and_client_configs(client: Asyn
     )
     assert list_resp.status_code == 200
     tools = list_resp.json()["result"]["tools"]
-    assert len(tools) == 24
+    assert len(tools) == len(EXPECTED_MCP_TOOLS)
     assert {t["name"] for t in tools} == EXPECTED_MCP_TOOLS
 
     async def rpc_call(hdrs: dict[str, str], name: str, arguments: dict) -> dict:

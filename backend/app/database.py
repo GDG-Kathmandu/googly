@@ -176,6 +176,8 @@ def _run_schema_migrations(sync_conn: Any) -> None:
             sync_conn.execute(
                 text("ALTER TABLE messages ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'")
             )
+        if "thought_md" not in existing_cols:
+            sync_conn.execute(text("ALTER TABLE messages ADD COLUMN thought_md TEXT"))
 
     for tbl in ("kb_documents", "skills", "references", "memories", "chats", "chat_assets"):
         if tbl in table_names:

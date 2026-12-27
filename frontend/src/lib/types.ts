@@ -551,6 +551,7 @@ export interface MessageOut {
   sender_name?: string | null;
   role: MessageRole;
   content: string;
+  thought_md?: string | null;
   tool_calls: ToolCallOut[];
   citations: CitationOut[];
   attachments?: MessageAttachment[];
@@ -966,6 +967,17 @@ export interface CreateMcpTokenResponse {
   raw_token: string;
 }
 
+export interface GooglyMcpOAuthInfo {
+  issuer: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  registration_endpoint: string;
+  metadata_endpoint: string;
+  resource_metadata_endpoint: string;
+  grant_types: string[];
+  pkce_methods: string[];
+}
+
 export interface GooglyMcpInfoOut {
   name: string;
   title: string;
@@ -973,8 +985,62 @@ export interface GooglyMcpInfoOut {
   protocol_version: string;
   transport: string;
   endpoint: string;
-  auth: { type: string; token_prefix: string };
+  auth: { type: string; methods?: string[]; token_prefix: string };
+  oauth?: GooglyMcpOAuthInfo;
   tools: McpToolDescriptor[];
+}
+
+export interface OAuthClientOut {
+  id: string;
+  client_id: string;
+  name: string;
+  client_secret_prefix: string | null;
+  is_confidential: boolean;
+  is_dynamic: boolean;
+  redirect_uris: string[];
+  scopes: string[];
+  grant_types: string[];
+  owner_id: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface OAuthClientEndpoints {
+  mcp_url: string;
+  issuer: string;
+  authorization_url: string;
+  token_url: string;
+  registration_url: string;
+  revocation_url: string;
+  metadata_url: string;
+  resource_metadata_url: string;
+}
+
+export interface OAuthClientListResponse {
+  items: OAuthClientOut[];
+  total: number;
+  endpoints: OAuthClientEndpoints;
+}
+
+export interface CreateOAuthClientRequest {
+  name: string;
+  redirect_uris?: string[];
+  scopes?: string[];
+}
+
+export interface CreateOAuthClientResponse {
+  client: OAuthClientOut;
+  client_secret: string;
+}
+
+export interface OAuthAuthorizeInfoOut {
+  client_id: string;
+  client_name: string;
+  redirect_uri: string;
+  scopes: string[];
+  is_dynamic: boolean;
+  user_email: string;
+  user_name: string;
 }
 
 // ----------------------------------------------------------------------------

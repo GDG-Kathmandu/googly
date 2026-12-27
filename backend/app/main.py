@@ -20,6 +20,7 @@ from app.routers import (
     kb,
     mcp_server,
     memories,
+    oauth_mcp,
     references,
     search,
     settings as settings_router,
@@ -100,3 +101,4 @@ app.include_router(integrations_google.router)
 app.include_router(integrations_mcp.router)
 app.include_router(social_designs.router)
 app.include_router(mcp_server.router)
+app.include_router(oauth_mcp.router)

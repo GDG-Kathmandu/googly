@@ -139,8 +139,10 @@ async def google_disconnect(
 
 
 _LINK_RE = re.compile(
-    r"docs\.google\.com/(document|spreadsheets|presentation)/d/([A-Za-z0-9_-]{10,})"
+    r"(?:docs\.google\.com/(document|spreadsheets|presentation)/d/"
+    r"|drive\.google\.com/(file)/d/)([A-Za-z0-9_-]{10,})"
 )
+_OPEN_ID_RE = re.compile(r"drive\.google\.com/(?:open|uc)\?[^#]*?id=([A-Za-z0-9_-]{10,})")
 
 
 @router.post(
@@ -154,17 +156,22 @@ async def google_import_link(
     db: AsyncSession = Depends(get_db),
 ) -> KbDocOut:
     """Import a Google Doc/Sheet/Slides deck into the KB from a pasted share link."""
-    m = _LINK_RE.search(payload.url.strip())
-    if m is None:
-        raise GooglyError(
-            status_code=422,
-            detail="That doesn't look like a Google Docs, Sheets or Slides link.",
-            code="INVALID_GOOGLE_LINK",
-        )
-    kind, file_id = m.group(1), m.group(2)
+    url = payload.url.strip()
+    m = _LINK_RE.search(url)
+    if m is not None:
+        kind, file_id = (m.group(1) or "file"), m.group(3)
+    else:
+        om = _OPEN_ID_RE.search(url)
+        if om is None:
+            raise GooglyError(
+                status_code=422,
+                detail="That doesn't look like a Google Docs, Sheets, Slides or Drive file link.",
+                code="INVALID_GOOGLE_LINK",
+            )
+        kind, file_id = "file", om.group(1)
     tags = payload.tags or []
     common = dict(tags=tags, event_space_id=payload.event_space_id)
-    if kind == "document":
+    if kind in ("document", "file"):
         doc = await import_google_doc_to_kb(db, current_user, file_id, **common)
     elif kind == "spreadsheets":
         doc = await import_google_sheet_to_kb(db, current_user, file_id, **common)
