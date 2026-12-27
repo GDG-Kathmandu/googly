@@ -48,6 +48,15 @@ async def test_oauth_discovery_and_www_authenticate(client: AsyncClient) -> None
     assert "authorization_code" in asm_data["grant_types_supported"]
     assert "client_credentials" in asm_data["grant_types_supported"]
 
+    # Cloud Run sets X-Forwarded-Proto: https + Host (without X-Forwarded-Host)
+    proxied = await client.get(
+        "/.well-known/oauth-authorization-server",
+        headers={"x-forwarded-proto": "https", "host": "googly.example.run.app"},
+    )
+    assert proxied.status_code == 200
+    assert proxied.json()["issuer"] == "https://googly.example.run.app"
+    assert proxied.json()["token_endpoint"] == "https://googly.example.run.app/oauth/token"
+
     unauth = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
     assert unauth.status_code == 401
     www = unauth.headers.get("www-authenticate", "")

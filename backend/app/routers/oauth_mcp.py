@@ -52,10 +52,11 @@ AUTH_CODE_TTL_SECONDS = 600
 def public_base_url(request: Request) -> str:
     """Resolve external origin cleanly behind Cloud Run / reverse proxies."""
     fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
-    if fwd_host:
-        proto = fwd_proto or "https"
-        return f"{proto}://{fwd_host}".rstrip("/")
+    fwd_host = (
+        request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    ).split(",")[0].strip()
+    if fwd_host and fwd_proto:
+        return f"{fwd_proto}://{fwd_host}".rstrip("/")
     return str(request.base_url).rstrip("/")
 
 

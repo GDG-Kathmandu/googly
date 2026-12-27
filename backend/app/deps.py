@@ -165,8 +165,10 @@ async def verify_oauth_access_token(
 
 def _mcp_www_authenticate(request: Request) -> str:
     fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
-    base = f"{fwd_proto or 'https'}://{fwd_host}".rstrip("/") if fwd_host else str(request.base_url).rstrip("/")
+    fwd_host = (
+        request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    ).split(",")[0].strip()
+    base = f"{fwd_proto}://{fwd_host}".rstrip("/") if (fwd_host and fwd_proto) else str(request.base_url).rstrip("/")
     return f'Bearer realm="googly-mcp", resource_metadata="{base}/.well-known/oauth-protected-resource"'
 
 
